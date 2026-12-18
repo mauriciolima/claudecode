@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111111">
+<title>Car Dashboard</title>
+<link rel="manifest" href="manifest.json">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">Car <span>Dashboard</span></div>
+  <div class="status" id="status" role="status" aria-live="polite"><span class="dot"></span><span id="statusText">Not connected</span></div>
+  <div class="actions">
+    <button id="btnConnect" class="primary">Connect</button>
+    <button id="btnEdit" title="Customize layout">Customize</button>
+    <button id="btnRecord" title="Record a CSV log">● Record</button>
+    <button id="btnDtc" title="Read trouble codes">Trouble codes</button>
+    <button id="btnTable" title="Show all values as a table">Table</button>
+    <button id="btnSettings" title="Settings">Settings</button>
+    <button id="btnFull" title="Full screen">⛶</button>
+  </div>
+</header>
+
+<div id="editBar" class="editbar" hidden>
+  <span>Customize mode · drag tiles to reorder, ✎ changes a tile, pages can be added above.</span>
+  <button id="btnAdd" class="primary">+ Add tile</button>
+  <button id="btnReset">Reset layout</button>
+  <button id="btnDone">Done</button>
+</div>
+
+<nav id="tabs" class="tabs" role="tablist" aria-label="Pages"></nav>
+<div id="pages"></div>
+
+<section id="tableView" class="tableview" hidden>
+  <table>
+    <thead><tr><th scope="col">Value</th><th scope="col">Reading</th><th scope="col">Min</th><th scope="col">Max</th><th scope="col">PID</th></tr></thead>
+    <tbody id="tableBody"></tbody>
+  </table>
+</section>
+
+<!-- Connect -->
+<dialog id="dlgConnect">
+  <form method="dialog">
+    <h2>Connect to your car</h2>
+    <p class="muted">Plug an ELM327 adapter into the OBD-II port (usually under the steering wheel), turn the ignition on, then pick how it talks to this device.</p>
+    <div class="choices">
+      <button value="ble" class="choice"><b>Bluetooth LE</b><small>Vgate iCar Pro BLE, OBDLink CX, Veepeak BLE and other BLE / 4.0 adapters. Chrome on Android, Windows, Mac.</small></button>
+      <button value="serial" class="choice"><b>USB or classic Bluetooth</b><small>USB cable adapters, or a classic Bluetooth adapter already paired with your laptop (shows up as a COM / serial port). Chrome or Edge on desktop.</small></button>
+      <button value="demo" class="choice"><b>Demo mode</b><small>Simulated car, to design the layout from your couch.</small></button>
+    </div>
+    <div class="row end"><button value="cancel">Cancel</button></div>
+  </form>
+</dialog>
+
+<!-- Tile editor -->
+<dialog id="dlgTile">
+  <form method="dialog" id="tileForm">
+    <h2 id="tileTitle">Tile</h2>
+    <label>Tile type
+      <select name="type">
+        <optgroup label="Car data (OBD)">
+          <option value="gauge">Round gauge</option>
+          <option value="digital">Big number</option>
+          <option value="bar">Bar</option>
+          <option value="graph">Graph (last 60 s)</option>
+        </optgroup>
+        <optgroup label="Media and info">
+          <option value="map">Google Maps</option>
+          <option value="web">Video or web page (YouTube, Spotify, any site)</option>
+          <option value="launcher">App shortcuts (Netflix, Prime, Maps…)</option>
+          <option value="weather">Weather</option>
+          <option value="news">News (RSS feed)</option>
+          <option value="clock">Clock</option>
+        </optgroup>
+      </select>
+    </label>
+
+    <fieldset data-group="obd">
+      <label>Value <select name="pid" id="tilePid"></select></label>
+      <div class="row">
+        <label>Min <input name="min" type="number" step="any"></label>
+        <label>Max <input name="max" type="number" step="any"></label>
+      </div>
+      <div class="row">
+        <label>Alert when
+          <select name="alertDir"><option value="above">Above</option><option value="below">Below</option></select>
+        </label>
+        <label>Warning at <input name="warn" type="number" step="any" placeholder="off"></label>
+        <label>Critical at <input name="crit" type="number" step="any" placeholder="off"></label>
+      </div>
+      <p class="muted small" id="tileUnitsNote"></p>
+    </fieldset>
+
+    <fieldset data-group="map">
+      <label>Show
+        <select name="mapMode">
+          <option value="here">My location (follows the car)</option>
+          <option value="place">A place or address</option>
+          <option value="route">Route to a destination</option>
+        </select>
+      </label>
+      <label id="placeLabel">Place or address <input name="place" placeholder="e.g. Avenida Paulista 1000, São Paulo"></label>
+      <div class="row">
+        <label>Zoom <span id="zoomOut" class="muted">15</span><input name="zoom" type="range" min="3" max="20" value="15"></label>
+        <label>Map style <select name="mapType"><option value="roadmap">Map</option><option value="satellite">Satellite</option></select></label>
+      </div>
+      <p class="muted small">The map moves with you every 250 m or so. The <b>Navigate</b> button on the tile opens the Google Maps app for spoken turn-by-turn directions, that part cannot run inside a page.</p>
+    </fieldset>
+
+    <fieldset data-group="web">
+      <label>Link <input name="url" type="url" placeholder="https://www.youtube.com/watch?v=… or any https:// page"></label>
+      <p class="muted small">YouTube videos, playlists and live streams, Spotify playlists and Twitch channels are turned into players automatically. Other sites show up only if they allow embedding. Netflix, Prime Video, Disney+ and most paid streaming services block it, so use an <b>App shortcuts</b> tile for those, it opens their app.</p>
+    </fieldset>
+
+    <fieldset data-group="launcher">
+      <label>Shortcuts, one per line as <code>Name | https://link</code>
+        <textarea name="links" rows="6" placeholder="Netflix | https://www.netflix.com"></textarea>
+      </label>
+      <div id="appPresets" class="chips"></div>
+      <p class="muted small">On Android these links open the installed app when it has one (Netflix, YouTube, Spotify, Maps, Waze).</p>
+    </fieldset>
+
+    <fieldset data-group="weather">
+      <label>City <input name="city" placeholder="Empty = use the tablet's location"></label>
+    </fieldset>
+
+    <fieldset data-group="news">
+      <label>Feed <select id="feedPresets"></select></label>
+      <label>Feed link (RSS or Atom) <input name="feed" type="url" placeholder="https://…/rss.xml"></label>
+    </fieldset>
+
+    <label>Title <input name="label" placeholder="Uses the default name when empty"></label>
+    <label>Size
+      <select name="size"><option value="1">Small</option><option value="2">Wide</option><option value="3">Large</option><option value="4">Full width</option></select>
+    </label>
+    <div class="row end">
+      <button value="cancel" formnovalidate>Cancel</button>
+      <button value="save" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Trouble codes -->
+<dialog id="dlgDtc">
+  <form method="dialog">
+    <h2>Trouble codes</h2>
+    <div id="dtcBody" class="dtcbody"><p class="muted">Connect to read codes.</p></div>
+    <div class="row end">
+      <button type="button" id="btnDtcRead">Read again</button>
+      <button type="button" id="btnDtcClear" class="danger">Clear codes</button>
+      <button value="close" class="primary">Close</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Settings -->
+<dialog id="dlgSettings">
+  <form method="dialog" id="settingsForm">
+    <h2>Settings</h2>
+    <label>Units
+      <select name="units"><option value="metric">Metric (km/h, °C, kPa)</option><option value="imperial">Imperial (mph, °F, psi)</option></select>
+    </label>
+    <label>Serial baud rate (USB / classic Bluetooth)
+      <select name="baud"><option>9600</option><option>38400</option><option>115200</option><option>230400</option><option>500000</option></select>
+    </label>
+    <label class="check"><input type="checkbox" name="wakeLock"> Keep screen awake while connected</label>
+    <label class="check"><input type="checkbox" name="sound"> Beep on critical alerts</label>
+    <label class="check"><input type="checkbox" name="driveLock"> Stop video while the car is moving (needs OBD connected)</label>
+    <label>Google Maps API key (optional, for the official embed)
+      <input name="mapsKey" placeholder="Leave empty to use the keyless Google Maps embed" autocomplete="off">
+    </label>
+    <label>News proxy (advanced, empty = default rss2json.com)
+      <input name="rssProxy" placeholder="https://api.rss2json.com/v1/api.json?rss_url=">
+    </label>
+    <h3>Layout</h3>
+    <div class="row">
+      <button type="button" id="btnExport">Export layout</button>
+      <button type="button" id="btnImport">Import layout</button>
+      <input type="file" id="fileImport" accept="application/json" hidden>
+    </div>
+    <div class="row end">
+      <button value="cancel" formnovalidate>Cancel</button>
+      <button value="save" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="alert" hidden></div>
+
+<script src="obd.js"></script>
+<script src="media.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
