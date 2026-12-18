@@ -136,3 +136,54 @@ dialog label.check { flex-direction: row; align-items: center; color: var(--text
   background: #2b2b2b; border: 1px solid #444; padding: 10px 16px; border-radius: 10px; max-width: 90vw;
 }
 @media (forced-colors: active) { .barfill { background: CanvasText; } }
+
+/* ---------- Pages ---------- */
+.tabs { display: flex; gap: 6px; padding: 10px 12px 0; overflow-x: auto; }
+.tabs button { border-radius: 999px; padding: 6px 16px; background: transparent; white-space: nowrap; }
+.tabs button.on { background: var(--surface-2); border-color: #5a5a5a; font-weight: 600; }
+.tabs button.ghost { border-style: dashed; color: var(--text-secondary); }
+.tile.s4 { grid-column: 1 / -1; grid-row: span 2; }
+.empty { grid-column: 1 / -1; color: var(--text-secondary); text-align: center; padding: 60px 0; }
+
+/* ---------- Media tiles ---------- */
+.tile.media .body { align-items: stretch; justify-content: stretch; overflow: hidden; }
+.tile.m-web { padding: 0; }
+.tile.m-web .head { padding: 10px 14px 6px; }
+.tile.m-web .body iframe { width: 100%; height: 100%; border: 0; border-radius: var(--radius); background: #000; }
+.tile.m-web .na, .tile.m-weather .na, .tile.m-news .na, .tile.m-launcher .na { margin: auto; padding: 12px; }
+.locked { font-size: 16px; }
+.launcher { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 6px; width: 100%; max-height: 100%; align-content: start; overflow: auto; padding-top: 8px; }
+.app { display: flex; flex-direction: column; align-items: center; gap: 6px; color: var(--text-primary); text-decoration: none; padding: 8px 4px; border-radius: 12px; }
+.app:hover, .app:focus-visible { background: var(--surface-2); }
+.app .ico { width: 48px; height: 48px; border-radius: 14px; background: var(--surface-2); display: grid; place-items: center; position: relative; overflow: hidden; }
+.app .ico::before { content: attr(data-letter); font-size: 22px; font-weight: 700; color: var(--text-secondary); position: absolute; }
+.app .ico img { width: 36px; height: 36px; position: relative; border-radius: 6px; }
+.app .nm { font-size: 13px; text-align: center; line-height: 1.2; }
+.clock { margin: auto; text-align: center; }
+.clock .v { font-size: clamp(36px, 4.6vw, 64px); font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1; }
+.tile.s2 .clock .v { font-size: clamp(48px, 7vw, 96px); }
+.tile.s3 .clock .v, .tile.s4 .clock .v { font-size: clamp(80px, 12vw, 170px); }
+.clock .v small { font-size: .35em; margin-left: .2em; color: var(--text-secondary); font-weight: 500; }
+.clock .u { color: var(--text-secondary); margin-top: 8px; }
+.weather { width: 100%; display: flex; flex-direction: column; gap: 4px; }
+.weather .now { display: flex; align-items: center; gap: 10px; }
+.weather .now .ico { font-size: 42px; }
+.weather .now .v { font-size: 52px; font-weight: 700; }
+.weather .desc { font-size: 14px; }
+.weather .meta { font-size: 12px; color: var(--text-secondary); }
+.weather .days { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: auto; font-size: 13px; }
+.weather .day { display: flex; flex-direction: column; align-items: center; background: var(--surface-2); border-radius: 8px; padding: 4px 0; }
+.weather .day i { color: var(--text-secondary); font-style: normal; }
+.news { list-style: none; margin: 6px 0 0; padding: 0; overflow: auto; width: 100%; }
+.news li { display: flex; gap: 10px; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #262626; font-size: 15px; line-height: 1.3; }
+.news a { color: var(--text-primary); text-decoration: none; }
+.news a:hover { text-decoration: underline; }
+.news span { color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
+
+/* Editor */
+fieldset { border: 0; padding: 0; margin: 0; }
+textarea { font: inherit; color: inherit; background: var(--surface-2); border: 1px solid #3a3a3a; border-radius: 9px; padding: 8px 12px; resize: vertical; font-family: ui-monospace, monospace; font-size: 13px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { padding: 4px 10px; font-size: 13px; border-radius: 999px; }
+dialog { max-height: 92vh; overflow: auto; }
+code { background: var(--surface-2); padding: 1px 5px; border-radius: 4px; }

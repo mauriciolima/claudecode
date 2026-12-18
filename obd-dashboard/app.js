@@ -1,37 +1,63 @@
-/* Dashboard UI: layout, tiles, polling, alerts, logging, trouble codes. */
+/* Dashboard UI: pages, tiles, polling, alerts, logging, trouble codes, media tiles. */
 (function () {
   'use strict';
   const { PIDS, toDisplay, rangeToDisplay, rangeFromDisplay, SerialTransport, BleTransport, DemoTransport, ELM327 } = window.OBD;
+  const Media = window.Media;
   const $ = s => document.querySelector(s);
-  const LS_LAYOUT = 'obd.layout.v1', LS_SETTINGS = 'obd.settings.v1';
+  const LS_PAGES = 'obd.pages.v2', LS_OLD_LAYOUT = 'obd.layout.v1', LS_SETTINGS = 'obd.settings.v1';
   const HISTORY_MS = 60000;
+  const OBD_TYPES = ['gauge', 'digital', 'bar', 'graph'];
+  const isObd = t => OBD_TYPES.includes(t.type);
 
   // Thresholds and ranges are stored in metric base units, converted only for display
-  const DEFAULT_LAYOUT = [
-    { pid: '0C', type: 'gauge', size: 3, min: 0, max: 7000, alertDir: 'above', warn: 6000, crit: 6500 },
-    { pid: '0D', type: 'digital', size: 2 },
-    { pid: '05', type: 'gauge', size: 1, min: 40, max: 130, alertDir: 'above', warn: 105, crit: 115 },
-    { pid: 'RV', type: 'digital', size: 1, alertDir: 'below', warn: 12.2, crit: 11.8 },
-    { pid: '11', type: 'bar', size: 1 },
-    { pid: '04', type: 'bar', size: 1 },
-    { pid: '0D', type: 'graph', size: 2 },
-    { pid: '2F', type: 'bar', size: 1, alertDir: 'below', warn: 15, crit: 8 },
-    { pid: '0F', type: 'digital', size: 1 },
+  const DEFAULT_PAGES = [
+    { name: 'Drive', tiles: [
+      { pid: '0C', type: 'gauge', size: 3, min: 0, max: 7000, alertDir: 'above', warn: 6000, crit: 6500 },
+      { pid: '0D', type: 'digital', size: 2 },
+      { pid: '05', type: 'gauge', size: 1, min: 40, max: 130, alertDir: 'above', warn: 105, crit: 115 },
+      { pid: 'RV', type: 'digital', size: 1, alertDir: 'below', warn: 12.2, crit: 11.8 },
+      { pid: '11', type: 'bar', size: 1 },
+      { pid: '04', type: 'bar', size: 1 },
+      { pid: '0D', type: 'graph', size: 2 },
+      { pid: '2F', type: 'bar', size: 1, alertDir: 'below', warn: 15, crit: 8 },
+      { pid: '0F', type: 'digital', size: 1 },
+    ] },
+    { name: 'Media', tiles: [
+      { type: 'web', size: 3, url: '' },
+      { type: 'clock', size: 1 },
+      { type: 'weather', size: 1, city: '' },
+      { type: 'launcher', size: 2, label: 'Apps', links: Media.PRESET_APPS.slice(0, 6).map(a => a.join(' | ')).join('\n') },
+      { type: 'news', size: 2, label: 'News', feed: Media.PRESET_FEEDS[0][1] },
+      { pid: '0D', type: 'digital', size: 1 },
+      { pid: '05', type: 'digital', size: 1, label: 'Coolant', alertDir: 'above', warn: 105, crit: 115 },
+    ] },
   ];
-  const DEFAULT_SETTINGS = { units: 'metric', baud: 38400, wakeLock: true, sound: false };
+  const DEFAULT_SETTINGS = { units: 'metric', baud: 38400, wakeLock: true, sound: false, driveLock: true, rssProxy: '' };
 
   const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
-  let layout = load(LS_LAYOUT, null) || clone(DEFAULT_LAYOUT);
-  let settings = Object.assign({}, DEFAULT_SETTINGS, load(LS_SETTINGS, {}));
-  let uid = 1;
-  layout.forEach(t => t.id = uid++);
-
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
-  function saveLayout() { localStorage.setItem(LS_LAYOUT, JSON.stringify(layout.map(({ id, ...t }) => t))); }
+  let uid = 1;
+  const withIds = pages => pages.map(p => ({ name: p.name, tiles: p.tiles.map(t => Object.assign({}, t, { id: uid++ })) }));
+
+  let pages = load(LS_PAGES, null);
+  if (!pages) {
+    // Upgrade a layout saved by the first version into the Drive page
+    const old = load(LS_OLD_LAYOUT, null);
+    pages = clone(DEFAULT_PAGES);
+    if (Array.isArray(old)) pages[0].tiles = old;
+  }
+  pages = withIds(pages);
+  let current = Math.min(+localStorage.getItem('obd.page') || 0, pages.length - 1);
+  let settings = Object.assign({}, DEFAULT_SETTINGS, load(LS_SETTINGS, {}));
+
+  const allTiles = () => pages.flatMap(p => p.tiles);
+  const findTile = id => { for (const p of pages) { const i = p.tiles.findIndex(t => t.id === id); if (i >= 0) return { page: p, i, t: p.tiles[i] }; } return null; };
+  function savePages() { localStorage.setItem(LS_PAGES, JSON.stringify(exportPages())); }
+  function exportPages() { return pages.map(p => ({ name: p.name, tiles: p.tiles.map(({ id, ...t }) => t) })); }
   function saveSettings() { localStorage.setItem(LS_SETTINGS, JSON.stringify(settings)); }
 
   // ---------- Live state ----------
-  let elm = null, connected = false, editing = false;
+  let elm = null, connected = false, editing = false, driveLocked = false;
   const values = {};       // pid -> { v, t, lo, hi, hist: [{t, v}], misses }
   const unsupported = new Set();
   let recording = null, wakeLock = null;
@@ -55,6 +81,8 @@
     return v.toFixed(d);
   };
   function disp(t, v) { return toDisplay(def(t), v, settings.units); }
+  const MEDIA_LABEL = { web: 'Video / web', launcher: 'Apps', weather: 'Weather', news: 'News', clock: 'Clock' };
+  function labelOf(t) { return t.label || (isObd(t) ? def(t).short : MEDIA_LABEL[t.type]); }
 
   function alertState(t, v) {
     if (v == null) return null;
@@ -65,10 +93,10 @@
     return null;
   }
   function badgeText(t, state) {
-    const arrow = (t.alertDir || 'above') === 'above' ? '▲ ' : '▼ ';
-    const word = (t.alertDir || 'above') === 'above' ? 'HIGH' : 'LOW';
-    return state === 'crit' ? '⛔ ' + arrow + word : '⚠ ' + arrow + word;
+    const above = (t.alertDir || 'above') === 'above';
+    return (state === 'crit' ? '⛔ ' : '⚠ ') + (above ? '▲ HIGH' : '▼ LOW');
   }
+  function escapeHtml(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
   function toast(msg, ms) {
     const el = $('#toast');
@@ -81,7 +109,6 @@
   }
 
   // ---------- SVG gauge ----------
-  const SVGNS = 'http://www.w3.org/2000/svg';
   const A0 = 150, SWEEP = 240;
   function polar(cx, cy, r, deg) { const a = deg * Math.PI / 180; return [cx + r * Math.cos(a), cy + r * Math.sin(a)]; }
   function arc(cx, cy, r, d0, d1) {
@@ -93,7 +120,6 @@
     const lo = tileMin(t), hi = tileMax(t);
     const frac = v => Math.max(0, Math.min(1, (v - lo) / (hi - lo || 1)));
     const deg = v => A0 + frac(v) * SWEEP;
-    // Zone ticks on the outside ring show where warning / critical begin
     let zones = '';
     const above = (t.alertDir || 'above') === 'above';
     const zone = (th, color) => {
@@ -103,7 +129,7 @@
     };
     zone(t.warn, 'var(--warning)'); zone(t.crit, 'var(--critical)');
     const u = disp(t, 0).unit;
-    return `<svg viewBox="0 0 200 175" role="img" aria-label="${labelOf(t)} gauge">
+    return `<svg viewBox="0 0 200 175" role="img" aria-label="${escapeHtml(labelOf(t))} gauge">
       <path d="${arc(100, 100, 80, A0, A0 + SWEEP)}" stroke="var(--track)" stroke-width="14" fill="none" stroke-linecap="round"/>
       ${zones}
       <path class="g-val" d="" stroke="var(--series-1)" stroke-width="14" fill="none" stroke-linecap="round"/>
@@ -113,52 +139,131 @@
       <text x="${polar(100, 100, 80, A0 + SWEEP)[0] - 4}" y="172" text-anchor="middle" fill="var(--text-secondary)" font-size="12">${fmt(def(t), rangeToDisplay(def(t), hi, settings.units))}</text>
     </svg>`;
   }
-  function labelOf(t) { return t.label || def(t).short; }
+
+  // ---------- Pages & tabs ----------
+  function buildTabs() {
+    $('#tabs').innerHTML = pages.map((p, i) =>
+      `<button role="tab" data-page="${i}" aria-selected="${i === current}" class="${i === current ? 'on' : ''}">${escapeHtml(p.name)}</button>`).join('')
+      + (editing ? `<button class="ghost" data-pact="add">+ Page</button><button class="ghost" data-pact="rename">Rename</button>${pages.length > 1 ? '<button class="ghost" data-pact="del">Delete page</button>' : ''}` : '');
+  }
+  function showPage(i) {
+    current = (i + pages.length) % pages.length;
+    localStorage.setItem('obd.page', current);
+    document.querySelectorAll('.grid').forEach(g => g.hidden = +g.dataset.page !== current);
+    buildTabs();
+    updateTiles();
+  }
+  $('#tabs').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.page != null) return showPage(+b.dataset.page);
+    const act = b.dataset.pact;
+    if (act === 'add') { const n = prompt('Name for the new page', 'Page ' + (pages.length + 1)); if (!n) return; pages.push({ name: n.trim(), tiles: [] }); current = pages.length - 1; }
+    if (act === 'rename') { const n = prompt('Page name', pages[current].name); if (!n) return; pages[current].name = n.trim(); }
+    if (act === 'del') { if (!confirm(`Delete the page "${pages[current].name}" and its tiles?`)) return; pages.splice(current, 1); current = Math.max(0, current - 1); }
+    savePages(); buildAll();
+  });
+  // Swipe left / right between pages on touch screens
+  let swipe = null;
+  $('#pages').addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse' && !editing) swipe = { x: e.clientX, y: e.clientY }; });
+  $('#pages').addEventListener('pointerup', e => {
+    if (!swipe) return;
+    const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y; swipe = null;
+    if (Math.abs(dx) > 90 && Math.abs(dy) < 60 && pages.length > 1) showPage(current + (dx < 0 ? 1 : -1));
+  });
 
   // ---------- Tile rendering ----------
-  function buildGrid() {
-    const grid = $('#grid');
-    grid.innerHTML = '';
-    grid.classList.toggle('editing', editing);
-    for (const t of layout) {
-      const el = document.createElement('section');
-      el.className = 'tile s' + (t.size || 1);
-      el.dataset.id = t.id;
-      el.draggable = editing;
-      el.innerHTML = `
-        <div class="head"><span class="label">${escapeHtml(labelOf(t))}</span><span class="badge" hidden></span></div>
-        <div class="tools">
-          <button data-act="left" title="Move earlier" aria-label="Move earlier">◀</button>
-          <button data-act="right" title="Move later" aria-label="Move later">▶</button>
-          <button data-act="edit" title="Edit tile" aria-label="Edit tile">✎</button>
-          <button data-act="del" title="Remove tile" aria-label="Remove tile">✕</button>
-        </div>
-        <div class="body"></div>`;
-      const body = el.querySelector('.body');
-      if (t.type === 'gauge') body.innerHTML = gaugeSvg(t);
-      else if (t.type === 'digital') body.innerHTML = `<div class="digital"><div class="v">—</div><div class="u">${disp(t, 0).unit}</div></div>`;
-      else if (t.type === 'bar') {
-        body.innerHTML = `<div class="barw"><div><span class="v">—</span><span class="u">${disp(t, 0).unit}</span></div>
-          <div class="bartrack"><div class="barfill" style="width:0%"></div></div>
-          <div class="barscale"><span>${fmt(def(t), rangeToDisplay(def(t), tileMin(t), settings.units))}</span><span>${fmt(def(t), rangeToDisplay(def(t), tileMax(t), settings.units))}</span></div></div>`;
-      } else if (t.type === 'graph') {
-        body.innerHTML = `<svg class="graph"></svg><div class="tip" hidden></div>`;
-        attachGraphHover(el, t);
-      }
-      grid.appendChild(el);
-    }
+  function buildAll() {
+    const root = $('#pages');
+    root.innerHTML = '';
+    pages.forEach((p, pi) => {
+      const grid = document.createElement('main');
+      grid.className = 'grid' + (editing ? ' editing' : '');
+      grid.dataset.page = pi;
+      grid.hidden = pi !== current;
+      grid.setAttribute('aria-label', p.name);
+      for (const t of p.tiles) grid.appendChild(buildTile(t));
+      if (!p.tiles.length) grid.innerHTML = '<div class="empty">This page is empty. Tap <b>Customize</b> and <b>+ Add tile</b>.</div>';
+      root.appendChild(grid);
+    });
+    buildTabs();
+    refreshMedia(true);
     updateTiles();
   }
 
-  function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+  function buildTile(t) {
+    const el = document.createElement('section');
+    el.className = 'tile s' + (t.size || 1) + (isObd(t) ? '' : ' media m-' + t.type);
+    el.dataset.id = t.id;
+    el.draggable = editing;
+    const showHead = isObd(t) || t.type === 'launcher' || t.type === 'news' || t.label;
+    el.innerHTML = `
+      <div class="head" ${showHead ? '' : 'hidden'}><span class="label">${escapeHtml(labelOf(t))}</span><span class="badge" hidden></span></div>
+      <div class="tools">
+        <button data-act="left" title="Move earlier" aria-label="Move earlier">◀</button>
+        <button data-act="right" title="Move later" aria-label="Move later">▶</button>
+        <button data-act="edit" title="Edit tile" aria-label="Edit tile">✎</button>
+        <button data-act="del" title="Remove tile" aria-label="Remove tile">✕</button>
+      </div>
+      <div class="body"></div>`;
+    const body = el.querySelector('.body');
+    if (t.type === 'gauge') body.innerHTML = gaugeSvg(t);
+    else if (t.type === 'digital') body.innerHTML = `<div class="digital"><div class="v">—</div><div class="u">${disp(t, 0).unit}</div></div>`;
+    else if (t.type === 'bar') {
+      body.innerHTML = `<div class="barw"><div><span class="v">—</span><span class="u">${disp(t, 0).unit}</span></div>
+        <div class="bartrack"><div class="barfill" style="width:0%"></div></div>
+        <div class="barscale"><span>${fmt(def(t), rangeToDisplay(def(t), tileMin(t), settings.units))}</span><span>${fmt(def(t), rangeToDisplay(def(t), tileMax(t), settings.units))}</span></div></div>`;
+    } else if (t.type === 'graph') {
+      body.innerHTML = `<svg class="graph"></svg><div class="tip" hidden></div>`;
+      attachGraphHover(el, t);
+    } else if (t.type === 'launcher') Media.renderLauncher(body, t);
+    else if (t.type === 'clock') Media.renderClock(body);
+    else if (t.type === 'web' && editing) body.innerHTML = `<div class="na">▶ ${escapeHtml(t.url || 'No link set')}<br><small>The player is hidden while you customize.</small></div>`;
+    return el;
+  }
+
+  // Weather, news and web players load on their own schedule, not on every OBD update
+  function refreshMedia(force) {
+    for (const t of allTiles()) {
+      const el = document.querySelector(`.tile[data-id="${t.id}"]`);
+      if (!el) continue;
+      const body = el.querySelector('.body');
+      if (t.type === 'web' && !editing) Media.renderWeb(body, t, driveLocked);
+      if (force || !refreshMedia.last || Date.now() - refreshMedia.last > 15 * 60000) {
+        if (t.type === 'weather') Media.renderWeather(body, t, settings.units);
+        if (t.type === 'news') Media.renderNews(body, t, settings.rssProxy);
+      }
+    }
+    if (force || !refreshMedia.last || Date.now() - refreshMedia.last > 15 * 60000) refreshMedia.last = Date.now();
+  }
+  setInterval(() => document.querySelectorAll('.m-clock .body').forEach(b => Media.renderClock(b)), 10000);
+  setInterval(() => refreshMedia(false), 60000);
+
+  // Video stops while the car moves: on above 8 km/h, off below 3 km/h
+  function checkDriveLock() {
+    const s = values['0D'];
+    const fresh = connected && s && Date.now() - s.t < 5000;
+    let locked = driveLocked;
+    if (!settings.driveLock || !fresh) locked = false;
+    else if (s.v >= 8) locked = true;
+    else if (s.v < 3) locked = false;
+    if (locked !== driveLocked) {
+      driveLocked = locked;
+      if (!editing) for (const t of allTiles()) if (t.type === 'web') {
+        const el = document.querySelector(`.tile[data-id="${t.id}"]`);
+        if (el) { if (!locked) el.querySelector('.body').innerHTML = ''; Media.renderWeb(el.querySelector('.body'), t, locked); }
+      }
+    }
+  }
 
   const lastAlert = {};
   function updateTiles() {
-    for (const el of document.querySelectorAll('.tile')) {
-      const t = layout.find(x => x.id == el.dataset.id);
-      if (!t) continue;
-      const s = values[t.pid];
-      const v = s ? s.v : null;
+    checkDriveLock();
+    const grid = document.querySelector(`.grid[data-page="${current}"]`);
+    if (!grid) return;
+    for (const el of grid.querySelectorAll('.tile')) {
+      const f = findTile(+el.dataset.id);
+      if (!f || !isObd(f.t)) continue;
+      const t = f.t, s = values[t.pid], v = s ? s.v : null;
       const body = el.querySelector('.body');
       if (unsupported.has(t.pid) && v == null) {
         if (!body.querySelector('.na')) body.innerHTML = '<div class="na">Not reported by this car</div>';
@@ -171,7 +276,6 @@
       const badge = el.querySelector('.badge');
       badge.hidden = !state;
       if (state) { badge.className = 'badge ' + state; badge.textContent = badgeText(t, state); }
-      if (state === 'crit' && settings.sound && connected) beep(t.id);
 
       const frac = v == null ? 0 : Math.max(0, Math.min(1, (v - tileMin(t)) / (tileMax(t) - tileMin(t) || 1)));
       const color = state === 'crit' ? 'var(--critical)' : state === 'warn' ? 'var(--warning)' : 'var(--series-1)';
@@ -184,13 +288,15 @@
         el.querySelector('.v').textContent = fmt(def(t), d.value);
       } else if (t.type === 'bar') {
         el.querySelector('.v').textContent = fmt(def(t), d.value);
-        const f = el.querySelector('.barfill');
-        f.style.width = (frac * 100).toFixed(1) + '%';
-        f.style.background = color;
+        const fl = el.querySelector('.barfill');
+        fl.style.width = (frac * 100).toFixed(1) + '%';
+        fl.style.background = color;
       } else if (t.type === 'graph') {
         drawGraph(el, t, s);
       }
     }
+    // Alerts beep even when their tile is on another page
+    if (settings.sound && connected) for (const t of allTiles()) if (isObd(t) && alertState(t, values[t.pid] && values[t.pid].v) === 'crit') beep(t.id);
     if (!$('#tableView').hidden) updateTable();
   }
 
@@ -248,20 +354,18 @@
   }
   function attachGraphHover(el, t) {
     const body = el.querySelector('.body');
-    const move = e => {
+    body.addEventListener('pointermove', e => {
       const r = body.getBoundingClientRect();
-      const cx = (e.touches ? e.touches[0].clientX : e.clientX) - r.left;
-      el._hoverX = Math.max(40, Math.min(r.width - 8, cx));
+      el._hoverX = Math.max(40, Math.min(r.width - 8, e.clientX - r.left));
       drawCross(el, t, el._hoverX);
-    };
-    const leave = () => { el._hoverX = null; el.querySelector('.tip').hidden = true; const c = el.querySelector('.cross'); if (c) c.innerHTML = ''; };
-    body.addEventListener('pointermove', move);
-    body.addEventListener('pointerleave', leave);
+    });
+    body.addEventListener('pointerleave', () => { el._hoverX = null; el.querySelector('.tip').hidden = true; const c = el.querySelector('.cross'); if (c) c.innerHTML = ''; });
   }
 
   // ---------- Table view ----------
+  function obdPids() { return [...new Set(allTiles().filter(isObd).map(t => t.pid))]; }
   function updateTable() {
-    const pids = [...new Set(Object.keys(values).concat(layout.map(t => t.pid)))];
+    const pids = [...new Set(Object.keys(values).concat(obdPids()))];
     $('#tableBody').innerHTML = pids.map(pid => {
       const d = PIDS[pid], s = values[pid];
       const show = v => s && isFinite(v) ? fmt(d, toDisplay(d, v, settings.units).value) : '—';
@@ -287,6 +391,10 @@
   }
 
   // ---------- Connection & polling ----------
+  async function lockScreen() {
+    if (!settings.wakeLock || !('wakeLock' in navigator) || wakeLock) return;
+    try { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => wakeLock = null); } catch (e) {}
+  }
   async function connect(kind) {
     const transport = kind === 'ble' ? new BleTransport() : kind === 'serial' ? new SerialTransport(+settings.baud) : new DemoTransport();
     try {
@@ -301,7 +409,7 @@
       setStatus(transport.label + (elm.protocol ? ' · ' + elm.protocol.replace(/^AUTO,\s*/, '') : ''), 'on');
       $('#btnConnect').textContent = 'Disconnect';
       $('#btnConnect').classList.remove('primary');
-      if (settings.wakeLock && 'wakeLock' in navigator) { try { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => wakeLock = null); } catch (e) {} }
+      lockScreen();
       pollLoop();
     } catch (e) {
       setStatus('Not connected');
@@ -326,14 +434,18 @@
   async function pollLoop() {
     let cycle = 0, errors = 0;
     while (connected && elm) {
-      const pids = [...new Set(layout.map(t => t.pid))];
+      // Tiles on the visible page first, then the rest, plus speed for the video lock
+      const visible = new Set(pages[current].tiles.filter(isObd).map(t => t.pid));
+      const pids = [...visible, ...obdPids().filter(p => !visible.has(p))];
+      if (allTiles().some(t => t.type === 'web') && !pids.includes('0D')) pids.push('0D');
       if (recording) for (const p of recording.pids) if (!pids.includes(p)) pids.push(p);
       for (const pid of pids) {
         if (!connected || !elm) return;
         if (elm.dtcBusy) await elm.dtcBusy;
         const d = PIDS[pid];
         if (unsupported.has(pid)) continue;
-        if (!d.fast && cycle % 5 !== 0 && values[pid]) continue; // slow values every 5th cycle
+        const background = !visible.has(pid) && pid !== '0D' && !(recording && recording.pids.includes(pid));
+        if ((!d.fast || background) && cycle % 5 !== 0 && values[pid]) continue; // slow and off-page values every 5th cycle
         try {
           const v = await elm.read(pid);
           errors = 0;
@@ -363,8 +475,7 @@
     const btn = $('#btnRecord');
     if (!recording) {
       if (!connected) return toast('Connect first, then record.');
-      const pids = [...new Set(layout.map(t => t.pid))];
-      recording = { pids, rows: [], start: new Date() };
+      recording = { pids: obdPids(), rows: [], start: new Date() };
       btn.classList.add('rec'); btn.textContent = '■ Stop (0)';
       return;
     }
@@ -421,39 +532,67 @@
 
   // ---------- Tile editor ----------
   let editingTile = null;
+  const f = $('#tileForm');
+  $('#tilePid').innerHTML = Object.keys(PIDS).map(p => `<option value="${p}">${PIDS[p].name}</option>`).join('');
+  $('#feedPresets').innerHTML = '<option value="">Pick a feed…</option>' + Media.PRESET_FEEDS.map(([n, u]) => `<option value="${escapeHtml(u)}">${escapeHtml(n)}</option>`).join('');
+  $('#appPresets').innerHTML = Media.PRESET_APPS.map(([n, u]) => `<button type="button" class="chip" data-app="${escapeHtml(n + ' | ' + u)}">+ ${escapeHtml(n)}</button>`).join('');
+  $('#appPresets').addEventListener('click', e => {
+    const b = e.target.closest('[data-app]'); if (!b) return;
+    f.links.value = (f.links.value.trim() ? f.links.value.trim() + '\n' : '') + b.dataset.app;
+  });
+  $('#feedPresets').onchange = e => { if (e.target.value) f.feed.value = e.target.value; e.target.value = ''; };
+
+  function showGroups() {
+    const type = f.type.value, group = isObd({ type }) ? 'obd' : type;
+    document.querySelectorAll('#tileForm fieldset[data-group]').forEach(fs => {
+      const on = fs.dataset.group.split(' ').includes(group);
+      fs.hidden = !on; fs.disabled = !on;
+    });
+    // Show which PIDs this car does not report
+    for (const o of $('#tilePid').options) o.textContent = PIDS[o.value].name + (unsupported.has(o.value) ? ' (not reported by this car)' : '');
+  }
+  f.type.onchange = showGroups;
+
   function openTileEditor(t) {
     editingTile = t;
-    const f = $('#tileForm');
     $('#tileTitle').textContent = t ? 'Edit tile' : 'Add tile';
-    $('#tilePid').innerHTML = Object.keys(PIDS).map(p =>
-      `<option value="${p}">${PIDS[p].name}${unsupported.has(p) ? ' (not reported by this car)' : ''}</option>`).join('');
-    const src = t || { pid: '0C', type: 'gauge', size: 1 };
-    fillTileForm(f, src);
-    f.pid.onchange = () => fillTileForm(f, Object.assign({}, readTileForm(f), { pid: f.pid.value, min: '', max: '', warn: '', crit: '' }));
+    fillTileForm(t || { pid: '0C', type: 'gauge', size: 1 });
+    f.pid.onchange = () => fillTileForm(Object.assign(readTileForm(), { pid: f.pid.value, min: '', max: '', warn: '', crit: '' }));
+    showGroups();
     $('#dlgTile').showModal();
   }
-  function fillTileForm(f, t) {
-    const d = PIDS[t.pid], sys = settings.units, conv = v => v == null || v === '' ? '' : +rangeToDisplay(d, +v, sys).toFixed(2);
-    f.pid.value = t.pid; f.type.value = t.type; f.label.value = t.label || ''; f.size.value = t.size || 1;
+  function fillTileForm(t) {
+    const pid = t.pid || '0C', d = PIDS[pid], sys = settings.units, conv = v => v == null || v === '' ? '' : +rangeToDisplay(d, +v, sys).toFixed(2);
+    f.type.value = t.type; f.label.value = t.label || ''; f.size.value = t.size || 1;
+    f.pid.value = pid;
     f.min.value = conv(t.min != null && t.min !== '' ? t.min : d.min);
     f.max.value = conv(t.max != null && t.max !== '' ? t.max : d.max);
     f.alertDir.value = t.alertDir || 'above';
     f.warn.value = conv(t.warn); f.crit.value = conv(t.crit);
+    f.url.value = t.url || ''; f.links.value = t.links || ''; f.city.value = t.city || ''; f.feed.value = t.feed || '';
     $('#tileUnitsNote').textContent = 'Numbers are in ' + toDisplay(d, 0, sys).unit + '.';
   }
-  function readTileForm(f) {
+  function readTileForm() {
+    const type = f.type.value, base = { type, label: f.label.value.trim(), size: +f.size.value };
+    if (type === 'web') return Object.assign(base, { url: f.url.value.trim() });
+    if (type === 'launcher') return Object.assign(base, { links: f.links.value.trim() });
+    if (type === 'weather') return Object.assign(base, { city: f.city.value.trim() });
+    if (type === 'news') return Object.assign(base, { feed: f.feed.value.trim() });
+    if (type === 'clock') return base;
     const d = PIDS[f.pid.value], sys = settings.units;
     const back = v => v === '' ? '' : +rangeFromDisplay(d, +v, sys).toFixed(3);
-    return { pid: f.pid.value, type: f.type.value, label: f.label.value.trim(), size: +f.size.value,
-      min: back(f.min.value), max: back(f.max.value), alertDir: f.alertDir.value, warn: back(f.warn.value), crit: back(f.crit.value) };
+    return Object.assign(base, { pid: f.pid.value, min: back(f.min.value), max: back(f.max.value), alertDir: f.alertDir.value, warn: back(f.warn.value), crit: back(f.crit.value) });
   }
   $('#dlgTile').addEventListener('close', () => {
     if ($('#dlgTile').returnValue !== 'save') return;
-    const data = readTileForm($('#tileForm'));
-    if (data.min !== '' && data.max !== '' && data.min >= data.max) return toast('Max has to be larger than min.');
-    if (editingTile) Object.assign(editingTile, data);
-    else layout.push(Object.assign({ id: uid++ }, data));
-    saveLayout(); buildGrid();
+    const data = readTileForm();
+    if (isObd(data) && data.min !== '' && data.max !== '' && data.min >= data.max) return toast('Max has to be larger than min.');
+    if (data.type === 'web' && data.url && !Media.embedUrl(data.url)) return toast('That link does not look right, it has to start with https://');
+    if (editingTile) {
+      for (const k of Object.keys(editingTile)) if (k !== 'id') delete editingTile[k];
+      Object.assign(editingTile, data);
+    } else pages[current].tiles.push(Object.assign({ id: uid++ }, data));
+    savePages(); buildAll();
   });
 
   // ---------- Edit mode, drag & drop ----------
@@ -461,60 +600,66 @@
     editing = on;
     $('#editBar').hidden = !on;
     $('#btnEdit').classList.toggle('primary', on);
-    buildGrid();
+    buildAll();
   }
-  $('#grid').addEventListener('click', e => {
+  $('#pages').addEventListener('click', e => {
     const b = e.target.closest('button[data-act]');
     if (!b) return;
-    const id = +b.closest('.tile').dataset.id, i = layout.findIndex(t => t.id === id);
-    const act = b.dataset.act;
-    if (act === 'edit') return openTileEditor(layout[i]);
-    if (act === 'del') layout.splice(i, 1);
-    if (act === 'left' && i > 0) [layout[i - 1], layout[i]] = [layout[i], layout[i - 1]];
-    if (act === 'right' && i < layout.length - 1) [layout[i + 1], layout[i]] = [layout[i], layout[i + 1]];
-    saveLayout(); buildGrid();
+    const loc = findTile(+b.closest('.tile').dataset.id); if (!loc) return;
+    const { page, i } = loc, act = b.dataset.act, list = page.tiles;
+    if (act === 'edit') return openTileEditor(list[i]);
+    if (act === 'del') list.splice(i, 1);
+    if (act === 'left' && i > 0) [list[i - 1], list[i]] = [list[i], list[i - 1]];
+    if (act === 'right' && i < list.length - 1) [list[i + 1], list[i]] = [list[i], list[i + 1]];
+    savePages(); buildAll();
   });
   let dragId = null;
-  $('#grid').addEventListener('dragstart', e => { const el = e.target.closest('.tile'); if (!el) return; dragId = +el.dataset.id; el.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; });
-  $('#grid').addEventListener('dragend', () => document.querySelectorAll('.tile').forEach(t => t.classList.remove('dragging', 'dropbefore')));
-  $('#grid').addEventListener('dragover', e => {
+  $('#pages').addEventListener('dragstart', e => { const el = e.target.closest('.tile'); if (!el) return; dragId = +el.dataset.id; el.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; });
+  $('#pages').addEventListener('dragend', () => document.querySelectorAll('.tile').forEach(t => t.classList.remove('dragging', 'dropbefore')));
+  $('#pages').addEventListener('dragover', e => {
     if (dragId == null) return;
     e.preventDefault();
     document.querySelectorAll('.tile').forEach(t => t.classList.remove('dropbefore'));
     const el = e.target.closest('.tile'); if (el && +el.dataset.id !== dragId) el.classList.add('dropbefore');
   });
-  $('#grid').addEventListener('drop', e => {
+  $('#pages').addEventListener('drop', e => {
     e.preventDefault();
-    const el = e.target.closest('.tile');
     if (dragId == null) return;
-    const from = layout.findIndex(t => t.id === dragId);
-    const [moved] = layout.splice(from, 1);
-    const to = el ? layout.findIndex(t => t.id === +el.dataset.id) : layout.length;
-    layout.splice(to < 0 ? layout.length : to, 0, moved);
-    dragId = null; saveLayout(); buildGrid();
+    const el = e.target.closest('.tile');
+    const list = pages[current].tiles;
+    const from = list.findIndex(t => t.id === dragId);
+    if (from < 0) return;
+    const [moved] = list.splice(from, 1);
+    const to = el ? list.findIndex(t => t.id === +el.dataset.id) : list.length;
+    list.splice(to < 0 ? list.length : to, 0, moved);
+    dragId = null; savePages(); buildAll();
   });
 
   // ---------- Settings ----------
   function openSettings() {
-    const f = $('#settingsForm');
-    f.units.value = settings.units; f.baud.value = String(settings.baud);
-    f.wakeLock.checked = settings.wakeLock; f.sound.checked = settings.sound;
+    const s = $('#settingsForm');
+    s.units.value = settings.units; s.baud.value = String(settings.baud);
+    s.wakeLock.checked = settings.wakeLock; s.sound.checked = settings.sound;
+    s.driveLock.checked = settings.driveLock; s.rssProxy.value = settings.rssProxy || '';
     $('#dlgSettings').showModal();
   }
   $('#dlgSettings').addEventListener('close', () => {
     if ($('#dlgSettings').returnValue !== 'save') return;
-    const f = $('#settingsForm');
-    settings = { units: f.units.value, baud: +f.baud.value, wakeLock: f.wakeLock.checked, sound: f.sound.checked };
-    saveSettings(); buildGrid();
+    const s = $('#settingsForm');
+    if (!s.driveLock.checked && settings.driveLock && !confirm('Turn off the video lock?\n\nOnly do this if a passenger watches the screen. Watching video while driving is dangerous and illegal in most places.')) s.driveLock.checked = true;
+    settings = { units: s.units.value, baud: +s.baud.value, wakeLock: s.wakeLock.checked, sound: s.sound.checked, driveLock: s.driveLock.checked, rssProxy: s.rssProxy.value.trim() };
+    saveSettings(); buildAll();
   });
-  $('#btnExport').onclick = () => download('obd-layout.json', JSON.stringify(layout.map(({ id, ...t }) => t), null, 2), 'application/json');
+  $('#btnExport').onclick = () => download('dashboard-layout.json', JSON.stringify(exportPages(), null, 2), 'application/json');
   $('#btnImport').onclick = () => $('#fileImport').click();
   $('#fileImport').onchange = async e => {
     try {
-      const data = JSON.parse(await e.target.files[0].text());
-      if (!Array.isArray(data) || !data.every(t => PIDS[t.pid])) throw new Error('bad file');
-      layout = data.map(t => Object.assign({ id: uid++ }, t));
-      saveLayout(); buildGrid(); toast('Layout imported.');
+      let data = JSON.parse(await e.target.files[0].text());
+      if (Array.isArray(data) && data.length && data[0].tiles == null) data = [{ name: 'Drive', tiles: data }]; // first version file
+      const ok = Array.isArray(data) && data.every(p => p.name && Array.isArray(p.tiles) && p.tiles.every(t => !isObd(t) || PIDS[t.pid]));
+      if (!ok) throw new Error('bad file');
+      pages = withIds(data); current = 0;
+      savePages(); buildAll(); toast('Layout imported.');
     } catch (err) { toast('That file is not a dashboard layout.'); }
     e.target.value = '';
   };
@@ -528,7 +673,7 @@
   $('#btnEdit').onclick = () => setEditing(!editing);
   $('#btnDone').onclick = () => setEditing(false);
   $('#btnAdd').onclick = () => openTileEditor(null);
-  $('#btnReset').onclick = () => { if (confirm('Reset to the default layout?')) { layout = clone(DEFAULT_LAYOUT).map(t => Object.assign({ id: uid++ }, t)); saveLayout(); buildGrid(); } };
+  $('#btnReset').onclick = () => { if (confirm('Reset all pages to the default layout?')) { pages = withIds(clone(DEFAULT_PAGES)); current = 0; savePages(); buildAll(); } };
   $('#btnRecord').onclick = toggleRecord;
   $('#btnDtc').onclick = () => { $('#dlgDtc').showModal(); readDtc(); };
   $('#btnDtcRead').onclick = readDtc;
@@ -536,13 +681,11 @@
   $('#btnTable').onclick = () => { const tv = $('#tableView'); tv.hidden = !tv.hidden; $('#btnTable').classList.toggle('primary', !tv.hidden); updateTable(); };
   $('#btnSettings').onclick = openSettings;
   $('#btnFull').onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {});
-  document.addEventListener('visibilitychange', async () => {
-    if (document.visibilityState === 'visible' && connected && settings.wakeLock && 'wakeLock' in navigator && !wakeLock) {
-      try { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => wakeLock = null); } catch (e) {}
-    }
-  });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && connected) lockScreen(); });
   window.addEventListener('resize', () => updateTiles());
 
-  buildGrid();
-  if (new URLSearchParams(location.search).has('demo')) connect('demo');
+  buildAll();
+  const q = new URLSearchParams(location.search);
+  if (q.has('page')) showPage(+q.get('page'));
+  if (q.has('demo')) connect('demo');
 })();

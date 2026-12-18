@@ -1,6 +1,6 @@
-# OBD-II Dashboard
+# Car Dashboard (OBD-II + media)
 
-Customizable live dashboard for any OBD-II car (1996+ US, 2001+ EU petrol, 2004+ EU diesel), runs in the browser and talks to a standard ELM327 adapter. No install, no app store.
+Customizable dashboard for a tablet in the car, with live engine data from any OBD-II car (1996+ US, 2001+ EU petrol, 2004+ EU diesel), runs in the browser and talks to a standard ELM327 adapter. No install, no app store.
 
 ## What you need
 
@@ -32,12 +32,32 @@ Open http://localhost:8000 . To use it from a phone in the car, host the folder 
 - Table view with live, min and max of every value
 - Keeps the screen awake while connected, full screen mode
 
+## Media and info tiles
+
+Tiles live on pages (Drive, Media, add your own), swipe left or right to change page on a tablet.
+
+| Tile | What it does |
+|---|---|
+| Video or web page | YouTube videos, playlists and live streams, Spotify playlists and Twitch channels become a player automatically. Any other site works if it allows embedding. |
+| App shortcuts | One-tap buttons, on Android they open the installed app (Netflix, Prime Video, Disney+, Spotify, Maps, Waze, anything with a link) |
+| Weather | Current conditions and 3 days from Open-Meteo (free, no key), from the tablet location or a city you type |
+| News | Headlines from any RSS or Atom feed, presets included |
+| Clock | Time and date |
+
+Netflix, Prime Video, Disney+, Max and most paid streaming services do not allow their player inside another page, that is their rule and there is no way around it in a web page, so those go in App shortcuts.
+
+Video tiles stop while the car moves (above 8 km/h, back below 3 km/h) when OBD is connected. It can be switched off in Settings for a passenger screen.
+
+News feeds that block direct reads go through the free rss2json.com service, you can set your own proxy in Settings.
+
 ## Files
 
 - `obd.js` PID definitions, Bluetooth LE / Serial / Demo transports, ELM327 driver
-- `app.js` dashboard, tiles, editor, polling, alerts, logging, trouble codes
+- `app.js` pages, tiles, editor, polling, alerts, logging, trouble codes
+- `media.js` video / web, app shortcuts, weather, news, clock tiles
+- `manifest.json`, `icon.svg` lets Android install it full screen from "Add to Home screen"
 - `styles.css`, `index.html` UI
 
 To add a value, add an entry to `PIDS` in `obd.js` with its mode 01 PID, unit, range and formula.
 
-Keep your eyes on the road, set up the layout while parked.
+Keep your eyes on the road, set up the layout while parked, and only watch video when stopped or as a passenger.
