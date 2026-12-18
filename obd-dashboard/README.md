@@ -34,10 +34,11 @@ Open http://localhost:8000 . To use it from a phone in the car, host the folder 
 
 ## Media and info tiles
 
-Tiles live on pages (Drive, Media, add your own), swipe left or right to change page on a tablet.
+Tiles live on pages (Drive, Media, Map, add your own), swipe left or right to change page on a tablet.
 
 | Tile | What it does |
 |---|---|
+| Google Maps | Your location (follows the car), a place, or a route to a destination, map or satellite. The Navigate button opens the Google Maps app for spoken turn-by-turn directions. Works without a key, or add a free Maps Embed API key in Settings for the official embed. |
 | Video or web page | YouTube videos, playlists and live streams, Spotify playlists and Twitch channels become a player automatically. Any other site works if it allows embedding. |
 | App shortcuts | One-tap buttons, on Android they open the installed app (Netflix, Prime Video, Disney+, Spotify, Maps, Waze, anything with a link) |
 | Weather | Current conditions and 3 days from Open-Meteo (free, no key), from the tablet location or a city you type |

@@ -67,6 +67,7 @@
           <option value="graph">Graph (last 60 s)</option>
         </optgroup>
         <optgroup label="Media and info">
+          <option value="map">Google Maps</option>
           <option value="web">Video or web page (YouTube, Spotify, any site)</option>
           <option value="launcher">App shortcuts (Netflix, Prime, Maps…)</option>
           <option value="weather">Weather</option>
@@ -90,6 +91,22 @@
         <label>Critical at <input name="crit" type="number" step="any" placeholder="off"></label>
       </div>
       <p class="muted small" id="tileUnitsNote"></p>
+    </fieldset>
+
+    <fieldset data-group="map">
+      <label>Show
+        <select name="mapMode">
+          <option value="here">My location (follows the car)</option>
+          <option value="place">A place or address</option>
+          <option value="route">Route to a destination</option>
+        </select>
+      </label>
+      <label id="placeLabel">Place or address <input name="place" placeholder="e.g. Avenida Paulista 1000, São Paulo"></label>
+      <div class="row">
+        <label>Zoom <span id="zoomOut" class="muted">15</span><input name="zoom" type="range" min="3" max="20" value="15"></label>
+        <label>Map style <select name="mapType"><option value="roadmap">Map</option><option value="satellite">Satellite</option></select></label>
+      </div>
+      <p class="muted small">The map moves with you every 250 m or so. The <b>Navigate</b> button on the tile opens the Google Maps app for spoken turn-by-turn directions, that part cannot run inside a page.</p>
     </fieldset>
 
     <fieldset data-group="web">
@@ -151,6 +168,9 @@
     <label class="check"><input type="checkbox" name="wakeLock"> Keep screen awake while connected</label>
     <label class="check"><input type="checkbox" name="sound"> Beep on critical alerts</label>
     <label class="check"><input type="checkbox" name="driveLock"> Stop video while the car is moving (needs OBD connected)</label>
+    <label>Google Maps API key (optional, for the official embed)
+      <input name="mapsKey" placeholder="Leave empty to use the keyless Google Maps embed" autocomplete="off">
+    </label>
     <label>News proxy (advanced, empty = default rss2json.com)
       <input name="rssProxy" placeholder="https://api.rss2json.com/v1/api.json?rss_url=">
     </label>

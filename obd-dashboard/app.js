@@ -31,8 +31,15 @@
       { pid: '0D', type: 'digital', size: 1 },
       { pid: '05', type: 'digital', size: 1, label: 'Coolant', alertDir: 'above', warn: 105, crit: 115 },
     ] },
+    { name: 'Map', tiles: [
+      { type: 'map', size: 4, mapMode: 'here', zoom: 15, mapType: 'roadmap' },
+      { pid: '0D', type: 'digital', size: 1 },
+      { type: 'clock', size: 1 },
+      { pid: '2F', type: 'bar', size: 1, alertDir: 'below', warn: 15, crit: 8 },
+      { type: 'weather', size: 1, city: '' },
+    ] },
   ];
-  const DEFAULT_SETTINGS = { units: 'metric', baud: 38400, wakeLock: true, sound: false, driveLock: true, rssProxy: '' };
+  const DEFAULT_SETTINGS = { units: 'metric', baud: 38400, wakeLock: true, sound: false, driveLock: true, rssProxy: '', mapsKey: '' };
 
   const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
@@ -81,7 +88,7 @@
     return v.toFixed(d);
   };
   function disp(t, v) { return toDisplay(def(t), v, settings.units); }
-  const MEDIA_LABEL = { web: 'Video / web', launcher: 'Apps', weather: 'Weather', news: 'News', clock: 'Clock' };
+  const MEDIA_LABEL = { map: 'Map', web: 'Video / web', launcher: 'Apps', weather: 'Weather', news: 'News', clock: 'Clock' };
   function labelOf(t) { return t.label || (isObd(t) ? def(t).short : MEDIA_LABEL[t.type]); }
 
   function alertState(t, v) {
@@ -217,6 +224,7 @@
       attachGraphHover(el, t);
     } else if (t.type === 'launcher') Media.renderLauncher(body, t);
     else if (t.type === 'clock') Media.renderClock(body);
+    else if (t.type === 'map' && editing) body.innerHTML = `<div class="na">🗺 Google Maps · ${escapeHtml({ here: 'my location', place: t.place, route: 'route to ' + t.place }[t.mapMode || 'here'] || '')}<br><small>The map is hidden while you customize.</small></div>`;
     else if (t.type === 'web' && editing) body.innerHTML = `<div class="na">▶ ${escapeHtml(t.url || 'No link set')}<br><small>The player is hidden while you customize.</small></div>`;
     return el;
   }
@@ -228,12 +236,20 @@
       if (!el) continue;
       const body = el.querySelector('.body');
       if (t.type === 'web' && !editing) Media.renderWeb(body, t, driveLocked);
+      if (t.type === 'map' && !editing) Media.renderMap(body, t, settings.mapsKey, refreshMaps);
       if (force || !refreshMedia.last || Date.now() - refreshMedia.last > 15 * 60000) {
         if (t.type === 'weather') Media.renderWeather(body, t, settings.units);
         if (t.type === 'news') Media.renderNews(body, t, settings.rssProxy);
       }
     }
     if (force || !refreshMedia.last || Date.now() - refreshMedia.last > 15 * 60000) refreshMedia.last = Date.now();
+  }
+  function refreshMaps() {
+    if (editing) return;
+    for (const t of allTiles()) if (t.type === 'map') {
+      const el = document.querySelector(`.tile[data-id="${t.id}"]`);
+      if (el) Media.renderMap(el.querySelector('.body'), t, settings.mapsKey, refreshMaps);
+    }
   }
   setInterval(() => document.querySelectorAll('.m-clock .body').forEach(b => Media.renderClock(b)), 10000);
   setInterval(() => refreshMedia(false), 60000);
@@ -552,6 +568,8 @@
     for (const o of $('#tilePid').options) o.textContent = PIDS[o.value].name + (unsupported.has(o.value) ? ' (not reported by this car)' : '');
   }
   f.type.onchange = showGroups;
+  f.zoom.oninput = () => $('#zoomOut').textContent = f.zoom.value;
+  f.mapMode.onchange = () => { $('#placeLabel').firstChild.textContent = f.mapMode.value === 'route' ? 'Destination ' : 'Place or address '; };
 
   function openTileEditor(t) {
     editingTile = t;
@@ -559,6 +577,7 @@
     fillTileForm(t || { pid: '0C', type: 'gauge', size: 1 });
     f.pid.onchange = () => fillTileForm(Object.assign(readTileForm(), { pid: f.pid.value, min: '', max: '', warn: '', crit: '' }));
     showGroups();
+    f.mapMode.onchange();
     $('#dlgTile').showModal();
   }
   function fillTileForm(t) {
@@ -569,12 +588,15 @@
     f.max.value = conv(t.max != null && t.max !== '' ? t.max : d.max);
     f.alertDir.value = t.alertDir || 'above';
     f.warn.value = conv(t.warn); f.crit.value = conv(t.crit);
+    f.mapMode.value = t.mapMode || 'here'; f.place.value = t.place || ''; f.zoom.value = t.zoom || 15; f.mapType.value = t.mapType || 'roadmap';
+    $('#zoomOut').textContent = f.zoom.value;
     f.url.value = t.url || ''; f.links.value = t.links || ''; f.city.value = t.city || ''; f.feed.value = t.feed || '';
     $('#tileUnitsNote').textContent = 'Numbers are in ' + toDisplay(d, 0, sys).unit + '.';
   }
   function readTileForm() {
     const type = f.type.value, base = { type, label: f.label.value.trim(), size: +f.size.value };
     if (type === 'web') return Object.assign(base, { url: f.url.value.trim() });
+    if (type === 'map') return Object.assign(base, { mapMode: f.mapMode.value, place: f.place.value.trim(), zoom: +f.zoom.value, mapType: f.mapType.value });
     if (type === 'launcher') return Object.assign(base, { links: f.links.value.trim() });
     if (type === 'weather') return Object.assign(base, { city: f.city.value.trim() });
     if (type === 'news') return Object.assign(base, { feed: f.feed.value.trim() });
@@ -587,6 +609,7 @@
     if ($('#dlgTile').returnValue !== 'save') return;
     const data = readTileForm();
     if (isObd(data) && data.min !== '' && data.max !== '' && data.min >= data.max) return toast('Max has to be larger than min.');
+    if (data.type === 'map' && data.mapMode !== 'here' && !data.place) return toast('Type a place or address for this map.');
     if (data.type === 'web' && data.url && !Media.embedUrl(data.url)) return toast('That link does not look right, it has to start with https://');
     if (editingTile) {
       for (const k of Object.keys(editingTile)) if (k !== 'id') delete editingTile[k];
@@ -640,14 +663,14 @@
     const s = $('#settingsForm');
     s.units.value = settings.units; s.baud.value = String(settings.baud);
     s.wakeLock.checked = settings.wakeLock; s.sound.checked = settings.sound;
-    s.driveLock.checked = settings.driveLock; s.rssProxy.value = settings.rssProxy || '';
+    s.driveLock.checked = settings.driveLock; s.rssProxy.value = settings.rssProxy || ''; s.mapsKey.value = settings.mapsKey || '';
     $('#dlgSettings').showModal();
   }
   $('#dlgSettings').addEventListener('close', () => {
     if ($('#dlgSettings').returnValue !== 'save') return;
     const s = $('#settingsForm');
     if (!s.driveLock.checked && settings.driveLock && !confirm('Turn off the video lock?\n\nOnly do this if a passenger watches the screen. Watching video while driving is dangerous and illegal in most places.')) s.driveLock.checked = true;
-    settings = { units: s.units.value, baud: +s.baud.value, wakeLock: s.wakeLock.checked, sound: s.sound.checked, driveLock: s.driveLock.checked, rssProxy: s.rssProxy.value.trim() };
+    settings = { units: s.units.value, baud: +s.baud.value, wakeLock: s.wakeLock.checked, sound: s.sound.checked, driveLock: s.driveLock.checked, rssProxy: s.rssProxy.value.trim(), mapsKey: s.mapsKey.value.trim() };
     saveSettings(); buildAll();
   });
   $('#btnExport').onclick = () => download('dashboard-layout.json', JSON.stringify(exportPages(), null, 2), 'application/json');

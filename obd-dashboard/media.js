@@ -21,6 +21,13 @@
       const m = p.match(/^\/(shorts|live|embed)\/([\w-]+)/);
       if (m) return yt(m[2], url.searchParams.get('list'));
     }
+    // Normal Google Maps links do not embed, turn place / coordinate links into an embeddable map
+    if ((host === 'google.com' || /^google\.[a-z.]+$/.test(host)) && url.pathname.startsWith('/maps') && !url.pathname.startsWith('/maps/embed') || host === 'maps.google.com' && url.searchParams.get('output') !== 'embed') {
+      const at = url.pathname.match(/@(-?[\d.]+),(-?[\d.]+),(\d+(?:\.\d+)?)z/);
+      const place = url.pathname.match(/\/maps\/(?:place|search)\/([^/@]+)/);
+      const q = place ? decodeURIComponent(place[1].replace(/\+/g, ' ')) : at ? at[1] + ',' + at[2] : url.searchParams.get('q');
+      if (q) return `https://maps.google.com/maps?q=${encodeURIComponent(q)}&z=${at ? Math.round(at[3]) : 15}&output=embed`;
+    }
     if (host === 'open.spotify.com' && !url.pathname.startsWith('/embed')) {
       return 'https://open.spotify.com/embed' + url.pathname;
     }
@@ -44,6 +51,63 @@
     const f = body.querySelector('iframe');
     if (f && f.dataset.src === src) return;
     body.innerHTML = `<iframe data-src="${esc(src)}" src="${esc(src)}" allow="autoplay; encrypted-media; fullscreen; picture-in-picture; geolocation" allowfullscreen referrerpolicy="strict-origin-when-cross-origin" loading="lazy" title="${esc(t.label || 'Web')}"></iframe>`;
+  }
+
+  // ---------- Google Maps ----------
+  // With an API key it uses the official Maps Embed API (free), without one the classic keyless embed
+  let gpsPos = null, gpsWatch = null;
+  function distM(a, b) {
+    const R = 6371000, r = Math.PI / 180, dLat = (b.lat - a.lat) * r, dLon = (b.lon - a.lon) * r;
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(h));
+  }
+  // Calls onMove when the car has moved more than 250 m, so the map does not reload all the time
+  function watchGps(onMove) {
+    if (gpsWatch != null || !navigator.geolocation) return;
+    gpsWatch = navigator.geolocation.watchPosition(p => {
+      const pos = { lat: +p.coords.latitude.toFixed(5), lon: +p.coords.longitude.toFixed(5), t: Date.now() };
+      if (!gpsPos || (distM(gpsPos, pos) > 250 && pos.t - gpsPos.t > 15000)) { gpsPos = pos; onMove(); }
+    }, err => { if (!gpsPos) { gpsPos = { error: err.code === 1 ? 'Location blocked. Allow location for this page, or use a place or route.' : 'Waiting for GPS…' }; onMove(); } },
+    { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 });
+  }
+  function mapSrc(t, key, pos) {
+    const z = +t.zoom || 15, sat = t.mapType === 'satellite', here = pos && !pos.error ? pos.lat + ',' + pos.lon : null;
+    const mode = t.mapMode || 'here', dest = (t.place || '').trim();
+    if (key) {
+      const base = 'https://www.google.com/maps/embed/v1/', k = 'key=' + encodeURIComponent(key), mt = '&maptype=' + (sat ? 'satellite' : 'roadmap');
+      if (mode === 'route' && dest) return base + 'directions?' + k + '&mode=driving&destination=' + encodeURIComponent(dest) + '&origin=' + encodeURIComponent(here || dest) + mt;
+      if (mode === 'place' && dest) return base + 'place?' + k + '&q=' + encodeURIComponent(dest) + '&zoom=' + z + mt;
+      if (here) return base + 'view?' + k + '&center=' + here + '&zoom=' + z + mt;
+      return null;
+    }
+    const tt = sat ? '&t=k' : '&t=m';
+    if (mode === 'route' && dest) return here
+      ? `https://maps.google.com/maps?saddr=${here}&daddr=${encodeURIComponent(dest)}${tt}&output=embed`
+      : `https://maps.google.com/maps?q=${encodeURIComponent(dest)}&z=${z}${tt}&output=embed`;
+    if (mode === 'place' && dest) return `https://maps.google.com/maps?q=${encodeURIComponent(dest)}&z=${z}${tt}&output=embed`;
+    if (here) return `https://maps.google.com/maps?q=${here}&z=${z}${tt}&output=embed`;
+    return null;
+  }
+  // Opens the Google Maps app on Android (turn-by-turn navigation cannot run inside a page)
+  function mapAppLink(t) {
+    const dest = (t.place || '').trim(), mode = t.mapMode || 'here';
+    if (mode === 'route' && dest) return { href: 'https://www.google.com/maps/dir/?api=1&travelmode=driving&dir_action=navigate&destination=' + encodeURIComponent(dest), text: '➤ Navigate' };
+    if (mode === 'place' && dest) return { href: 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(dest), text: 'Open in Maps' };
+    return { href: gpsPos && !gpsPos.error ? `https://www.google.com/maps/search/?api=1&query=${gpsPos.lat},${gpsPos.lon}` : 'https://maps.google.com', text: 'Open in Maps' };
+  }
+  function renderMap(body, t, key, onMove) {
+    const mode = t.mapMode || 'here';
+    if ((mode === 'place' || mode === 'route') && !(t.place || '').trim()) {
+      body.innerHTML = '<div class="na">No place set. Tap Customize, then ✎ on this tile.</div>'; return;
+    }
+    if (mode !== 'place') watchGps(onMove);
+    const src = mapSrc(t, key, mode === 'place' ? null : gpsPos);
+    if (!src) { body.innerHTML = `<div class="na">${esc(gpsPos && gpsPos.error || 'Finding your location…')}</div>`; return; }
+    const f = body.querySelector('iframe');
+    if (f && f.dataset.src === src) return;
+    const link = mapAppLink(t);
+    body.innerHTML = `<iframe data-src="${esc(src)}" src="${esc(src)}" allowfullscreen referrerpolicy="no-referrer-when-downgrade" loading="lazy" title="Google Maps"></iframe>
+      <a class="maplink" href="${esc(link.href)}" target="_blank" rel="noopener">${link.text}</a>`;
   }
 
   // ---------- Launcher ----------
@@ -179,5 +243,5 @@
     }
   }
 
-  global.Media = { embedUrl, renderWeb, renderLauncher, renderClock, renderWeather, renderNews, PRESET_APPS, PRESET_FEEDS };
+  global.Media = { embedUrl, renderWeb, renderMap, renderLauncher, renderClock, renderWeather, renderNews, PRESET_APPS, PRESET_FEEDS };
 })(window);
